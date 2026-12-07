@@ -22,5 +22,9 @@
     // iPhone et iPad : Safari n'a pas de fenêtre d'installation, on explique le geste
     var ua = navigator.userAgent;
     var ios = /iPad|iPhone|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
-    if (ios) show('Pour installer BOOKL : touche le bouton Partager de Safari, puis « Sur l\u2019écran d\u2019accueil ».', false);
+    // (dans Chrome sur iPad, le bouton Partager est au bout de la barre d'adresse)
+    var chrome = /CriOS|EdgiOS|FxiOS/.test(ua);
+    if (ios) show(chrome
+        ? 'Pour installer BOOKL : touche le bouton Partager (carré avec une flèche, au bout de la barre d\u2019adresse), puis « Ajouter à l\u2019écran d\u2019accueil ».'
+        : 'Pour installer BOOKL : touche le bouton Partager de Safari, puis « Sur l\u2019écran d\u2019accueil ».', false);
 })();
