@@ -157,12 +157,38 @@ window.bk = (function () {
         if (playing && !rec) play(pos(), la, lb);
     }
 
+    // Hors enregistrement, la page se déclare « lecture seule » : un casque Bluetooth reste en stéréo, pas en mode appel
+    function session(kind) { try { if (navigator.audioSession) navigator.audioSession.type = kind; } catch (e) { } }
+    session('playback');
+
+    // Le micro de l'appareil plutôt que celui du casque : un casque Bluetooth dont on prend le micro passe en mode appel
+    // (son mono, de mauvaise qualité). On demande d'abord le micro par défaut, puis on change si ce n'est pas le bon.
+    var micLabel = '', MICKEY = 'bookl.mic';
+    var HEADSET = /airpods|bluetooth|headset|casque|buds|beats|hands-?free|mains libres|écouteurs|ecouteurs/i;
+    function openMic() {
+        var base = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+        function ask(id) { var c = {}; for (var k in base) c[k] = base[k]; if (id) c.deviceId = { exact: id }; return navigator.mediaDevices.getUserMedia({ audio: c }); }
+        function label(s) { var tr = s.getAudioTracks()[0]; return tr ? tr.label || '' : ''; }
+        var saved = null; try { saved = localStorage.getItem(MICKEY); } catch (e) { }
+        var first = saved ? ask(saved).catch(function () { return ask(null); }) : ask(null);
+        return first.then(function (s) {
+            if (!HEADSET.test(label(s)) || !navigator.mediaDevices.enumerateDevices) return s;
+            return navigator.mediaDevices.enumerateDevices().then(function (list) {
+                var own = list.filter(function (d) { return d.kind === 'audioinput' && d.label && !HEADSET.test(d.label); })[0];
+                if (!own) return s;
+                s.getTracks().forEach(function (t) { t.stop(); });
+                return ask(own.deviceId).then(function (s2) { try { localStorage.setItem(MICKEY, own.deviceId); } catch (e) { } return s2; });
+            });
+        }).then(function (s) { micLabel = label(s); return s; });
+    }
+
     function recStart() {
         recErr = '';
         if (!buf || rec) return;
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { recErr = 'Le micro n\'est pas disponible ici (il faut une adresse en https).'; takesRev++; return; }
         ensure();
-        navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }).then(function (stream) {
+        session('play-and-record');
+        openMic().then(function (stream) {
             var from = pos(); if (buf.duration - from < 1) from = 0;
             var sn = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain();
             mute.gain.value = 0; sn.connect(node); node.connect(mute); mute.connect(ctx.destination);
@@ -178,13 +204,14 @@ window.bk = (function () {
             };
             rec = r; play(from, 0, 0);
             r.off0 = off; r.t00 = t0; takesRev++;
-        }).catch(function (e) { recErr = 'Micro refusé ou indisponible (' + (e && e.name ? e.name : e) + ')'; takesRev++; });
+        }).catch(function (e) { session('playback'); recErr = 'Micro refusé ou indisponible (' + (e && e.name ? e.name : e) + ')'; takesRev++; });
     }
 
     function recStop() {
         var r = rec; if (!r) return; rec = null;
         stop();
         try { r.node.onaudioprocess = null; r.sn.disconnect(); r.node.disconnect(); r.mute.disconnect(); r.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { }
+        session('playback');
         off = Math.max(0, r.off0 || 0);
         if (r.first < 0 || r.n < ctx.sampleRate * 0.3) { recErr = 'Rien n\'a été enregistré.'; takesRev++; return; }
         var data = new Float32Array(r.n), o = 0;
@@ -242,6 +269,7 @@ window.bk = (function () {
         recStop: recStop,
         recording: function () { return !!rec; },
         recError: function () { return recErr; },
+        recMic: function () { return micLabel; },
         recLatency: function () { var t = takes[takes.length - 1]; return t ? Math.round(t.lat * 1000) : -1; },
         cal: function () { return calMs; },
         setCal: function (ms) { calMs = Math.max(-1000, Math.min(1000, Math.round(ms))); try { localStorage.setItem('bookl.cal', String(calMs)); } catch (e) { } renderVoice(); },
