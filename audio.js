@@ -98,7 +98,7 @@ window.bk = (function () {
             if (!ab || ab.byteLength === 0) throw new Error('fichier vide ou pas encore téléchargé sur l\'appareil (' + size + ' octets annoncés)');
             return new Promise(function (ok, ko) { ctx.decodeAudioData(ab, ok, function (e) { ko(new Error('format audio non reconnu' + (e && e.message ? ' : ' + e.message : ''))); }); });
         }).then(function (b) {
-            buf = b; prepare(b); off = 0; la = 0; lb = 0; state = 2; gen++;
+            buf = b; prepare(b); off = 0; la = 0; lb = 0; takes = []; voice = null; takesRev++; state = 2; gen++;
         }).catch(function (e) { err = String(e && e.message ? e.message : e); state = 3; });
     }
 
@@ -106,6 +106,7 @@ window.bk = (function () {
         if (playing) off = pos();
         playing = false;
         if (src) { try { src.onended = null; src.stop(); } catch (e) { } src = null; }
+        if (vsrc) { try { vsrc.stop(); } catch (e) { } vsrc = null; }
     }
 
     function play(from, a, b) {
@@ -116,14 +117,96 @@ window.bk = (function () {
         la = a; lb = b;
         if (b > a) { s.loop = true; s.loopStart = a; s.loopEnd = b; if (from < a || from >= b) from = a; }
         from = Math.max(0, Math.min(from, buf.duration - 0.01));
-        s.onended = function () { if (src === s) { playing = false; src = null; off = 0; } };
-        s.start(0, from);
-        src = s; t0 = ctx.currentTime; off = from; playing = true;
+        s.onended = function () { if (src === s) { if (rec) recStop(); playing = false; src = null; off = 0; } };
+        // L'instru et la piste voix partent au même instant, pour rester calées (boucles comprises)
+        var when = ctx.currentTime + 0.03;
+        s.start(when, from);
+        if (voice && takes.length) {
+            var v = ctx.createBufferSource();
+            v.buffer = voice; v.connect(ctx.destination);
+            if (b > a) { v.loop = true; v.loopStart = a; v.loopEnd = b; }
+            v.start(when, from); vsrc = v;
+        }
+        src = s; t0 = when; off = from; playing = true;
+    }
+
+    // --- La voix : des passages enregistrés au micro, posés dans une piste de la longueur du morceau ---
+    var voice = null, vsrc = null, takes = [], takeSeq = 0, takesRev = 0, calMs = 0, rec = null, recErr = '';
+    var TPK = 300;
+    try { calMs = parseInt(localStorage.getItem('bookl.cal') || '0', 10) || 0; } catch (e) { }
+    function shift() { return buf ? Math.round(calMs * buf.sampleRate / 1000) : 0; }
+    function take(id) { for (var i = 0; i < takes.length; i++) if (takes[i].id === id) return takes[i]; return null; }
+
+    // Refait la piste voix à partir des passages. Calage positif = la voix est avancée.
+    function renderVoice() {
+        if (!buf || !ctx) return;
+        if (!voice || voice.length !== buf.length) voice = ctx.createBuffer(1, buf.length, buf.sampleRate);
+        var d = voice.getChannelData(0); d.fill(0);
+        var sh = shift(), fade = Math.max(1, Math.round(buf.sampleRate * 0.005));
+        takes.forEach(function (t) {
+            if (t.muted) return;
+            var n = t.to - t.from;
+            for (var i = 0; i < n; i++) {
+                var p = t.start - sh + t.from + i;
+                if (p < 0) continue; if (p >= d.length) break;
+                var g = Math.min(1, (i + 1) / fade, (n - i) / fade);
+                d[p] = d[p] * (1 - g) + t.data[t.from + i] * g;
+            }
+        });
+        takesRev++;
+        if (playing && !rec) play(pos(), la, lb);
+    }
+
+    function recStart() {
+        recErr = '';
+        if (!buf || rec) return;
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { recErr = 'Le micro n\'est pas disponible ici (il faut une adresse en https).'; takesRev++; return; }
+        ensure();
+        navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }).then(function (stream) {
+            var from = pos(); if (buf.duration - from < 1) from = 0;
+            var sn = ctx.createMediaStreamSource(stream), node = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain();
+            mute.gain.value = 0; sn.connect(node); node.connect(mute); mute.connect(ctx.destination);
+            var tr = stream.getAudioTracks()[0], st = tr && tr.getSettings ? tr.getSettings() : {};
+            var r = { stream: stream, sn: sn, node: node, mute: mute, chunks: [], n: 0, first: -1,
+                lat: (ctx.outputLatency || 0) + (ctx.baseLatency || 0) + (st.latency || 0) };
+            node.onaudioprocess = function (e) {
+                if (rec !== r) return;
+                var inp = e.inputBuffer.getChannelData(0);
+                // Ce bloc vient d'être capté : son premier échantillon date d'une durée de bloc
+                if (r.first < 0) r.first = ctx.currentTime - inp.length / ctx.sampleRate;
+                r.chunks.push(new Float32Array(inp)); r.n += inp.length;
+            };
+            rec = r; play(from, 0, 0);
+            r.off0 = off; r.t00 = t0; takesRev++;
+        }).catch(function (e) { recErr = 'Micro refusé ou indisponible (' + (e && e.name ? e.name : e) + ')'; takesRev++; });
+    }
+
+    function recStop() {
+        var r = rec; if (!r) return; rec = null;
+        stop();
+        try { r.node.onaudioprocess = null; r.sn.disconnect(); r.node.disconnect(); r.mute.disconnect(); r.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { }
+        off = Math.max(0, r.off0 || 0);
+        if (r.first < 0 || r.n < ctx.sampleRate * 0.3) { recErr = 'Rien n\'a été enregistré.'; takesRev++; return; }
+        var data = new Float32Array(r.n), o = 0;
+        r.chunks.forEach(function (c) { data.set(c, o); o += c.length; });
+        var sr = buf.sampleRate;
+        // Place dans le morceau du premier échantillon : ce qu'on entendait au moment où il a été capté
+        var start = Math.round((r.off0 + (r.first - r.t00) - r.lat) * sr) + shift();
+        var pk = new Float32Array(TPK), per = Math.max(1, Math.floor(data.length / TPK));
+        for (var k = 0; k < TPK; k++) {
+            var sum = 0, cnt = 0;
+            for (var g = k * per; g < Math.min(data.length, k * per + per); g += 2) { sum += data[g] * data[g]; cnt++; }
+            pk[k] = cnt ? Math.sqrt(sum / cnt) : 0;
+        }
+        // Ce qui a été capté avant que l'instru ne parte est gardé, mais écarté (on le retrouve en étirant)
+        var from = Math.max(0, Math.min(data.length - 1, Math.round(r.off0 * sr) - (start - shift())));
+        takes.push({ id: ++takeSeq, data: data, start: start, from: from, to: data.length, muted: false, pk: pk, lat: r.lat });
+        renderVoice();
     }
 
     function pos() {
         if (!playing || !ctx) return off;
-        var t = off + (ctx.currentTime - t0);
+        var t = off + Math.max(0, ctx.currentTime - t0);
         if (lb > la && t >= lb) t = la + (t - la) % (lb - la);
         return buf ? Math.min(t, buf.duration) : t;
     }
@@ -152,9 +235,35 @@ window.bk = (function () {
         monoRate: function () { return monoRate; },
         mono: function (i) { return mono[i]; },
         peak: function (i) { return peaks[i]; },
-        play: play,
-        stop: stop,
-        seek: function (t) { if (playing) play(t, la, lb); else off = t; },
+        play: function (f, a, b) { if (rec) recStop(); play(f, a, b); },
+        stop: function () { if (rec) recStop(); else stop(); },
+        seek: function (t) { if (rec) return; if (playing) play(t, la, lb); else off = t; },
+        rec: recStart,
+        recStop: recStop,
+        recording: function () { return !!rec; },
+        recError: function () { return recErr; },
+        recLatency: function () { var t = takes[takes.length - 1]; return t ? Math.round(t.lat * 1000) : -1; },
+        cal: function () { return calMs; },
+        setCal: function (ms) { calMs = Math.max(-1000, Math.min(1000, Math.round(ms))); try { localStorage.setItem('bookl.cal', String(calMs)); } catch (e) { } renderVoice(); },
+        takesRev: function () { return takesRev; },
+        takeCount: function () { return takes.length; },
+        takeId: function (i) { return takes[i].id; },
+        takeMuted: function (i) { return takes[i].muted; },
+        takeFull0: function (i) { return (takes[i].start - shift()) / buf.sampleRate; },
+        takeFull1: function (i) { return (takes[i].start - shift() + takes[i].data.length) / buf.sampleRate; },
+        takeCur0: function (i) { return (takes[i].start - shift() + takes[i].from) / buf.sampleRate; },
+        takeCur1: function (i) { return (takes[i].start - shift() + takes[i].to) / buf.sampleRate; },
+        takePeak: function (i, k) { return takes[i].pk[k]; },
+        takePeaks: function () { return TPK; },
+        takeTrim: function (id, end, sec) {
+            var t = take(id); if (!t) return;
+            var f = Math.round(sec * buf.sampleRate) - (t.start - shift()), min = Math.round(buf.sampleRate * 0.25);
+            if (end) t.to = Math.max(t.from + min, Math.min(t.data.length, f)); else t.from = Math.max(0, Math.min(t.to - min, f));
+            renderVoice();
+        },
+        takeMove: function (id, d) { var t = take(id); if (!t) return; t.start += Math.round(d * buf.sampleRate); renderVoice(); },
+        takeMute: function (id) { var t = take(id); if (!t) return; t.muted = !t.muted; renderVoice(); },
+        takeDelete: function (id) { takes = takes.filter(function (t) { return t.id !== id; }); renderVoice(); },
         clearLoop: function () { la = 0; lb = 0; },
         pos: pos,
         playing: function () { return playing; },
