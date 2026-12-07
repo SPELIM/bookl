@@ -5,6 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="theme-color" content="#111114">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="BOOKL">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="icon" type="image/png" href="icon-192.png">
+    <link rel="apple-touch-icon" href="icon-180.png">
     <title>BOOKL</title>
     <style>
         html, body { margin: 0; height: 100%; background: #111114; overflow: hidden; touch-action: none;
@@ -12,12 +18,21 @@
         #pick { position: fixed; top: 10px; right: 12px; z-index: 10; padding: 10px 16px; border-radius: 20px;
             background: #FFB020; color: #000; font: 600 15px system-ui, sans-serif; cursor: pointer; }
         #load { position: fixed; top: 45%; width: 100%; text-align: center; color: #9A9AA6; font: 15px system-ui, sans-serif; }
+        #inst { display: none; position: fixed; left: 12px; right: 12px; bottom: 14px; z-index: 10; align-items: center; gap: 10px;
+            padding: 12px 14px; border-radius: 14px; background: #26262E; color: #fff; font: 14px system-ui, sans-serif;
+            box-shadow: 0 6px 24px rgba(0,0,0,.5); }
+        #inst-txt { flex: 1; }
+        #inst button { border: 0; border-radius: 16px; padding: 8px 14px; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+        #inst-go { background: #FFB020; color: #000; }
+        #inst-no { background: transparent; color: #9A9AA6; }
     </style>
 </head>
 <body>
 <label id="pick">Choisir une instru<input id="file" type="file" hidden></label>
 <div id="load">Chargement de BOOKL…</div>
+<div id="inst"><span id="inst-txt"></span><button id="inst-go">Installer</button><button id="inst-no">Plus tard</button></div>
 <script src="audio.js"></script>
+<script src="install.js"></script>
 <script src="bookl.js"></script>
 </body>
 </html>
