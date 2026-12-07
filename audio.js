@@ -57,11 +57,27 @@ window.bk = (function () {
         mono = out; monoRate = sr / step; peaks = pk;
     }
 
+    // Lecture du fichier : la voie moderne, et l'ancienne si elle échoue (certains fournisseurs de fichiers sur iOS)
+    function readFile(file) {
+        function old() {
+            return new Promise(function (ok, ko) {
+                var fr = new FileReader();
+                fr.onload = function () { ok(fr.result); };
+                fr.onerror = function () { ko(fr.error || new Error('lecture impossible')); };
+                fr.readAsArrayBuffer(file);
+            });
+        }
+        if (!file.arrayBuffer) return old();
+        return file.arrayBuffer().catch(function () { return old(); });
+    }
+
     function load(file) {
         ensure(); stop();
         state = 1; name = file.name.replace(/\.[^.]+$/, '');
-        file.arrayBuffer().then(function (ab) {
-            return new Promise(function (ok, ko) { ctx.decodeAudioData(ab, ok, ko); });
+        var size = file.size;
+        readFile(file).then(function (ab) {
+            if (!ab || ab.byteLength === 0) throw new Error('fichier vide ou pas encore téléchargé sur l\'appareil (' + size + ' octets annoncés)');
+            return new Promise(function (ok, ko) { ctx.decodeAudioData(ab, ok, function (e) { ko(new Error('format audio non reconnu' + (e && e.message ? ' : ' + e.message : ''))); }); });
         }).then(function (b) {
             buf = b; prepare(b); off = 0; la = 0; lb = 0; state = 2; gen++;
         }).catch(function (e) { err = String(e && e.message ? e.message : e); state = 3; });
@@ -98,7 +114,10 @@ window.bk = (function () {
         var i = document.getElementById('file');
         if (!i || i.dataset.hooked) return;
         i.dataset.hooked = '1';
-        i.addEventListener('change', function () { if (i.files && i.files[0]) load(i.files[0]); i.value = ''; });
+        // On ne vide pas le champ juste après le choix : sur iPad, un fichier venu de Dropbox ou d'iCloud
+        // est une copie temporaire liée au champ, et la vider coupe la lecture en cours. On le vide avant le choix suivant.
+        i.addEventListener('click', function () { i.value = ''; });
+        i.addEventListener('change', function () { if (i.files && i.files[0]) load(i.files[0]); });
     }
     hook();
 
