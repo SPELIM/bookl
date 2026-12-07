@@ -71,11 +71,30 @@ window.bk = (function () {
         return file.arrayBuffer().catch(function () { return old(); });
     }
 
-    function load(file) {
+    function load(file) { loadFrom(file.name, readFile(file), file.size); }
+
+    // Depuis Dropbox : la fenêtre officielle de Dropbox donne un lien direct vers le fichier choisi, qu'on télécharge
+    function fromDropbox() {
+        ensure();
+        if (!window.Dropbox || !window.Dropbox.choose) { err = 'Dropbox ne répond pas (pas de connexion ?)'; state = 3; return; }
+        window.Dropbox.choose({
+            linkType: 'direct', multiselect: false, folderselect: false,
+            extensions: ['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg', '.aif', '.aiff', '.mp4'],
+            success: function (files) {
+                var f = files && files[0]; if (!f) return;
+                loadFrom(f.name, fetch(f.link).then(function (res) {
+                    if (!res.ok) throw new Error('téléchargement refusé par Dropbox (' + res.status + ')');
+                    return res.arrayBuffer();
+                }), f.bytes || 0);
+            },
+            cancel: function () { }
+        });
+    }
+
+    function loadFrom(fileName, reading, size) {
         ensure(); stop();
-        state = 1; name = file.name.replace(/\.[^.]+$/, '');
-        var size = file.size;
-        readFile(file).then(function (ab) {
+        state = 1; name = fileName.replace(/\.[^.]+$/, '');
+        reading.then(function (ab) {
             if (!ab || ab.byteLength === 0) throw new Error('fichier vide ou pas encore téléchargé sur l\'appareil (' + size + ' octets annoncés)');
             return new Promise(function (ok, ko) { ctx.decodeAudioData(ab, ok, function (e) { ko(new Error('format audio non reconnu' + (e && e.message ? ' : ' + e.message : ''))); }); });
         }).then(function (b) {
@@ -118,6 +137,7 @@ window.bk = (function () {
         // est une copie temporaire liée au champ, et la vider coupe la lecture en cours. On le vide avant le choix suivant.
         i.addEventListener('click', function () { i.value = ''; });
         i.addEventListener('change', function () { if (i.files && i.files[0]) load(i.files[0]); });
+        var d = document.getElementById('dbx'); if (d) d.addEventListener('click', fromDropbox);
     }
     hook();
 
