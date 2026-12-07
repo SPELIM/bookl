@@ -139,8 +139,8 @@ window.bk = (function () {
 
     // Refait la piste voix à partir des passages. Calage positif = la voix est avancée.
     function renderVoice() {
-        if (!buf || !ctx) return;
-        if (!voice || voice.length !== buf.length) voice = ctx.createBuffer(1, buf.length, buf.sampleRate);
+        if (!buf) return;
+        if (!voice || voice.length !== buf.length) voice = new AudioBuffer({ length: buf.length, numberOfChannels: 1, sampleRate: buf.sampleRate });
         var d = voice.getChannelData(0); d.fill(0);
         var sh = shift(), fade = Math.max(1, Math.round(buf.sampleRate * 0.005));
         takes.forEach(function (t) {
@@ -163,25 +163,33 @@ window.bk = (function () {
 
     // Le micro de l'appareil plutôt que celui du casque : un casque Bluetooth dont on prend le micro passe en mode appel
     // (son mono, de mauvaise qualité). On demande d'abord le micro par défaut, puis on change si ce n'est pas le bon.
-    var micLabel = '', MICKEY = 'bookl.mic';
-    var HEADSET = /airpods|bluetooth|headset|casque|buds|beats|hands-?free|mains libres|écouteurs|ecouteurs/i;
+    var micLabel = '';
+    // Micro de l'appareil : reconnu à son nom. Tout le reste (Bose, AirPods, casque…) est pris pour un casque.
+    var OWN = /ipad|iphone|ipod|macbook|built-?in|intégré|integre|internal|interne|microphone array|réseau de microphones/i;
     function openMic() {
         var base = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
         function ask(id) { var c = {}; for (var k in base) c[k] = base[k]; if (id) c.deviceId = { exact: id }; return navigator.mediaDevices.getUserMedia({ audio: c }); }
         function label(s) { var tr = s.getAudioTracks()[0]; return tr ? tr.label || '' : ''; }
-        var saved = null; try { saved = localStorage.getItem(MICKEY); } catch (e) { }
-        var first = saved ? ask(saved).catch(function () { return ask(null); }) : ask(null);
-        return first.then(function (s) {
-            if (!HEADSET.test(label(s)) || !navigator.mediaDevices.enumerateDevices) return s;
+        function own() {
+            if (!navigator.mediaDevices.enumerateDevices) return Promise.resolve(null);
             return navigator.mediaDevices.enumerateDevices().then(function (list) {
-                var own = list.filter(function (d) { return d.kind === 'audioinput' && d.label && !HEADSET.test(d.label); })[0];
-                if (!own) return s;
-                s.getTracks().forEach(function (t) { t.stop(); });
-                return ask(own.deviceId).then(function (s2) { try { localStorage.setItem(MICKEY, own.deviceId); } catch (e) { } return s2; });
+                return list.filter(function (d) { return d.kind === 'audioinput' && d.label && OWN.test(d.label); })[0] || null;
+            }).catch(function () { return null; });
+        }
+        // Si l'autorisation est déjà donnée, les noms sont connus : on demande directement le micro de l'appareil,
+        // sans jamais ouvrir celui du casque. Sinon on ouvre le micro par défaut, puis on change si besoin.
+        return own().then(function (d) {
+            if (d) return ask(d.deviceId).catch(function () { return ask(null); });
+            return ask(null).then(function (s) {
+                if (OWN.test(label(s))) return s;
+                return own().then(function (d2) {
+                    if (!d2) return s;
+                    s.getTracks().forEach(function (t) { t.stop(); });
+                    return ask(d2.deviceId);
+                });
             });
-        }).then(function (s) { micLabel = label(s); return s; });
+        }).then(function (s) { micLabel = label(s) || 'nom inconnu'; return s; });
     }
-
     function recStart() {
         recErr = '';
         if (!buf || rec) return;
@@ -211,12 +219,22 @@ window.bk = (function () {
         var r = rec; if (!r) return; rec = null;
         stop();
         try { r.node.onaudioprocess = null; r.sn.disconnect(); r.node.disconnect(); r.mute.disconnect(); r.stream.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { }
+        var rate = ctx.sampleRate;
         session('playback');
+        // On repart d'une sortie son neuve : sur iPad, c'est ce qui fait quitter le mode appel au casque
+        try { ctx.close(); } catch (e) { }
+        ctx = null;
         off = Math.max(0, r.off0 || 0);
-        if (r.first < 0 || r.n < ctx.sampleRate * 0.3) { recErr = 'Rien n\'a été enregistré.'; takesRev++; return; }
+        if (r.first < 0 || r.n < rate * 0.3) { recErr = 'Rien n\'a été enregistré.'; takesRev++; return; }
         var data = new Float32Array(r.n), o = 0;
         r.chunks.forEach(function (c) { data.set(c, o); o += c.length; });
         var sr = buf.sampleRate;
+        // Le micro n'enregistre pas toujours à la fréquence du morceau (casque en mode appel) : on ramène la prise à celle du morceau
+        if (rate !== sr) {
+            var m = Math.max(1, Math.round(data.length * sr / rate)), res = new Float32Array(m), q = rate / sr;
+            for (var j = 0; j < m; j++) { var x = j * q, x0 = Math.floor(x), x1 = Math.min(data.length - 1, x0 + 1), fr = x - x0; res[j] = data[x0] * (1 - fr) + data[x1] * fr; }
+            data = res;
+        }
         // Place dans le morceau du premier échantillon : ce qu'on entendait au moment où il a été capté
         var start = Math.round((r.off0 + (r.first - r.t00) - r.lat) * sr) + shift();
         var pk = new Float32Array(TPK), per = Math.max(1, Math.floor(data.length / TPK));
