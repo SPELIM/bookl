@@ -185,10 +185,19 @@ window.bk = (function () {
                 return own().then(function (d2) {
                     if (!d2) return s;
                     s.getTracks().forEach(function (t) { t.stop(); });
-                    return ask(d2.deviceId);
+                    // Si l'appareil refuse ce micro précis, on reprend celui par défaut plutôt que d'échouer
+                    return ask(d2.deviceId).catch(function () { return ask(null); });
                 });
             });
-        }).then(function (s) { micLabel = label(s) || 'nom inconnu'; return s; });
+        }).then(function (s) {
+            micLabel = label(s) || 'nom inconnu';
+            // Pour comprendre ce que l'appareil propose : la liste des micros qu'il annonce
+            return navigator.mediaDevices.enumerateDevices().then(function (list) {
+                var names = list.filter(function (d) { return d.kind === 'audioinput'; }).map(function (d) { return d.label || '?'; });
+                if (names.length) micLabel += ' — micros vus : ' + names.join(', ');
+                return s;
+            }).catch(function () { return s; });
+        });
     }
     function recStart() {
         recErr = '';
